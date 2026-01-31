@@ -17,7 +17,7 @@ POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "30"))
 if not API_BASE_URL:
     raise RuntimeError("API_BASE_URL es obligatorio")
 
-LISTENER_TOGGLE_URL = f"{API_BASE_URL}/api/tiktok-live/listener-toggle/"
+LISTENER_TOGGLE_URL = f"{API_BASE_URL}/api/tiktok-live/lister/toggle/"
 ACTIVE_STREAMERS_URL = f"{API_BASE_URL}/api/tiktok-live/active-streamers/"
 COMMENTS_URL = f"{API_BASE_URL}/api/tiktok-live/comments/"
 
