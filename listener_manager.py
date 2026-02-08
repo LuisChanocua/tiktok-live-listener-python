@@ -93,7 +93,9 @@ def attach_handlers(
 
     @client.on(DisconnectEvent)
     async def on_disconnect(event: DisconnectEvent):
-        print(f"🔌 Desconectado del live de @{streamer_username}: {event.reason}")
+        # Algunas versiones de TikTokLive no exponen 'reason' en el DisconnectEvent
+        reason = getattr(event, "reason", "desconectado")
+        print(f"🔌 Desconectado del live de @{streamer_username}: {reason}")
 
     @client.on(CommentEvent)
     async def on_comment(event: CommentEvent):
@@ -170,17 +172,16 @@ async def run_client_blocking(client: TikTokLiveClient, username: str):
 
 
 async def start_listener_for(username: str, active_listeners: Dict[str, ListenerState]):
-    """
-    Crea un TikTokLiveClient para el username y lanza su tarea.
-    """
     if username in active_listeners:
-        # Ya existe, no hacemos nada
         return
 
     client = TikTokLiveClient(unique_id=username)
     attach_handlers(client, username)
 
-    task = asyncio.create_task(run_client_blocking(client, username))
+    print(f"🎧 Iniciando listener para @{username}")
+    # start() es async y devuelve una asyncio.Task con el loop del cliente
+    task = await client.start()
+
     active_listeners[username] = ListenerState(
         username=username,
         client=client,
@@ -189,32 +190,25 @@ async def start_listener_for(username: str, active_listeners: Dict[str, Listener
 
 
 async def stop_listener_for(username: str, active_listeners: Dict[str, ListenerState]):
-    """
-    Intenta detener el listener para un username concreto.
-    """
     state = active_listeners.pop(username, None)
     if not state:
         return
 
     print(f"⏹ Deteniendo listener de @{username}")
 
-    # Aquí depende de la versión de TikTokLive:
-    # - Algunas versiones exponen client.stop() o client.close()
-    # - Si no existe, cancelar la task hará que el thread se interrumpa
-    #   cuando run() termine / el live acabe.
     try:
-        # Si tu versión tiene stop(): descomenta
-        # state.client.stop()
-        pass
+        # Cierra la conexión websocket de forma limpia
+        await state.client.disconnect()
     except Exception as e:
-        print(f"⚠️ Error llamando stop() en @{username}: {e}")
+        print(f"⚠️ Error en disconnect() de @{username}: {e}")
 
-    # Cancelamos la tarea de asyncio
-    state.task.cancel()
+    # Esperamos a que termine la task asociada
     try:
         await state.task
     except asyncio.CancelledError:
-        print(f"(i) Task del listener de @{username} cancelada.")
+        print(f"ℹ️ Task del listener de @{username} cancelada.")
+    except Exception as e:
+        print(f"⚠️ Task de @{username} terminó con error: {e}")
 
 
 async def sync_listeners_loop():
@@ -266,7 +260,7 @@ async def sync_listeners_loop():
             # Limpieza: eliminar tasks que hayan terminado solas
             finished = [u for u, st in active_listeners.items() if st.task.done()]
             for u in finished:
-                print(f"(i) Listener de @{u} terminó solo, removiéndolo del mapa.")
+                print(f"ℹ️ Listener de @{u} terminó solo, removiéndolo del mapa.")
                 active_listeners.pop(u, None)
 
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
