@@ -237,7 +237,7 @@ async def sync_listeners_loop():
 
             if not enabled:
                 if active_listeners:
-                    print("⏸ Listener global OFF → apagando todos los listeners activos.")
+                    print("⏸ Listener global OFF -> apagando todos los listeners activos.")
                     for username in list(active_listeners.keys()):
                         await stop_listener_for(username, active_listeners)
             else:
