@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, Set, Optional
+from TikTokLive.client.errors import UserOfflineError
 
 import httpx
 from TikTokLive import TikTokLiveClient
@@ -107,7 +108,7 @@ def attach_handlers(
         tiktok_user_id = getattr(event.user, "unique_id", "") or ""
         tiktok_nickname = getattr(event.user, "nickname", "") or ""
         tiktok_profile_picture = getattr(event.user, "profile_picture", "") or ""
-        text = event.comment
+        text = event.comment if event.comment is not None else "-"
 
         ts = getattr(event, "timestamp", None)
         if isinstance(ts, (int, float)):
@@ -178,9 +179,18 @@ async def start_listener_for(username: str, active_listeners: Dict[str, Listener
     client = TikTokLiveClient(unique_id=username)
     attach_handlers(client, username)
 
-    print(f"🎧 Iniciando listener para @{username}")
-    # start() es async y devuelve una asyncio.Task con el loop del cliente
-    task = await client.start()
+    print(f"🎧 Intentando iniciar listener para @{username}")
+
+    try:
+        task = await client.start()
+    except UserOfflineError:
+        # Caso NORMAL: el streamer no está en live
+        print(f"ℹ️ @{username} está offline, no se inicia listener (se reintentará).")
+        return
+    except Exception as e:
+        # Cualquier otro error sí es interesante
+        print(f"⚠️ Error iniciando listener para @{username}: {e}")
+        return
 
     active_listeners[username] = ListenerState(
         username=username,
@@ -188,6 +198,7 @@ async def start_listener_for(username: str, active_listeners: Dict[str, Listener
         task=task,
     )
 
+    print(f"✅ Listener activo para @{username}")
 
 async def stop_listener_for(username: str, active_listeners: Dict[str, ListenerState]):
     state = active_listeners.pop(username, None)
@@ -219,34 +230,22 @@ async def sync_listeners_loop():
     - arranca/apaga listeners según sea necesario
     """
     active_listeners: Dict[str, ListenerState] = {}
-
-    try:
-        while True:
+    
+    while True:
+        try:
             enabled = await fetch_listener_enabled()
 
             if not enabled:
-                # Listener global apagado → aseguramos apagar todos
                 if active_listeners:
                     print("⏸ Listener global OFF → apagando todos los listeners activos.")
-                    to_stop = list(active_listeners.keys())
-                    for username in to_stop:
+                    for username in list(active_listeners.keys()):
                         await stop_listener_for(username, active_listeners)
-                else:
-                    print("⏸ Listener global OFF → no hay listeners activos.")
             else:
-                # Listener global ON → sincronizar con active-streamers
                 desired_usernames = await fetch_active_streamers()
                 current_usernames = set(active_listeners.keys())
 
-                # Listeners que hay que arrancar
                 to_start = desired_usernames - current_usernames
-                # Listeners que hay que apagar
                 to_stop = current_usernames - desired_usernames
-
-                if to_start:
-                    print(f"▶️ Arrancando listeners para: {', '.join('@' + u for u in to_start)}")
-                if to_stop:
-                    print(f"⏹ Apagando listeners para: {', '.join('@' + u for u in to_stop)}")
 
                 for username in to_start:
                     await start_listener_for(username, active_listeners)
@@ -254,38 +253,29 @@ async def sync_listeners_loop():
                 for username in to_stop:
                     await stop_listener_for(username, active_listeners)
 
-                if not desired_usernames:
-                    print("(i) Listener global ON pero no hay streamers marcados con should_listen=True.")
-
-            # Limpieza: eliminar tasks que hayan terminado solas
+            # Limpieza de tasks finalizadas
             finished = [u for u, st in active_listeners.items() if st.task.done()]
             for u in finished:
-                print(f"ℹ️ Listener de @{u} terminó solo, removiéndolo del mapa.")
+                print(f"ℹ️ Listener de @{u} terminó, removiéndolo.")
                 active_listeners.pop(u, None)
 
-            await asyncio.sleep(POLL_INTERVAL_SECONDS)
-    finally:
-        # Al cerrar el proceso, intentar apagar todos
-        print("⛔ Listener Manager apagándose, deteniendo todos los listeners...")
-        to_stop = list(active_listeners.keys())
-        for username in to_stop:
-            try:
-                await stop_listener_for(username, active_listeners)
-            except Exception as e:
-                print(f"⚠️ Error deteniendo @{username} en shutdown: {e}")
+        except Exception as e:
+            # Esto evita que TODO el manager se muera
+            print(f"🔥 Error inesperado en sync loop: {e}")
+
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
 
 async def main():
     print("🚀 TikTok Listener Manager multi-streamer iniciado")
     print(f"   API_BASE_URL: {API_BASE_URL}")
     print(f"   Poll interval: {POLL_INTERVAL_SECONDS} segundos")
-    await sync_listeners_loop()
+    try:
+        await sync_listeners_loop()
+    finally:
+        if http_client is not None:
+            await http_client.aclose()
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    finally:
-        if http_client is not None:
-            # cerrar httpx client si existe
-            asyncio.run(http_client.aclose())
+    asyncio.run(main())
